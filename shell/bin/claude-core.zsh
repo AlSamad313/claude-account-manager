@@ -84,6 +84,25 @@ log_launch() {  # $1 = label, $2 = folder. A logging failure never blocks a laun
   { print -r -- "${line//$'\n'/ }" >> "$root/logs/launch.log"; } 2>/dev/null || true
 }
 
+# Lets the app match this terminal to its chat exactly: which process, account, chat, folder and
+# terminal. Only for a chat in a terminal. Written in the app's own folder; a failure never blocks a launch.
+record_live() {  # $1 = chat ID, or empty when Claude Code will choose one
+  [[ ( -t 0 && -t 1 ) || -n ${CPM_RECORD_WITHOUT_TTY-} ]] || return 0
+  local dir=$root/run/live t c mask
+  t=$(tty 2>/dev/null) || t=""
+  [[ $t == /dev/* ]] || t=""
+  c=${PWD//[[:cntrl:]]/}
+  c=${c//\\/\\\\}
+  c=${c//\"/\\\"}
+  mask=$(umask)
+  umask 077
+  { mkdir -p "$dir" &&
+    print -r -- "{\"pid\":$$,\"profileId\":\"$p_id\",\"sessionId\":\"$1\",\"cwd\":\"$c\",\"tty\":\"$t\",\"started\":$(date +%s)}" > "$dir/$$.json.tmp" &&
+    mv -f "$dir/$$.json.tmp" "$dir/$$.json"; } 2>/dev/null || true
+  umask $mask
+  return 0
+}
+
 run_real() {
   local real
   real=$(real_binary) || { print -ru2 -- "claude-profiles: cannot find the real claude binary on PATH."; exit 1 }
@@ -106,6 +125,12 @@ launch() {
     printf '\033]0;%s\007' "$p_disp" > /dev/tty 2>/dev/null
   fi
   log_launch "$p_id" "$(folder_of "$p_dir")"
+  # A new chat with no arguments gets an ID chosen here, so the record above is exact. Any other
+  # arguments are passed on untouched, because an added option could break a subcommand.
+  local new=""
+  (( $# == 0 )) && new=$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')
+  record_live "${new:-$sid}"
+  [[ -n $new ]] && run_real --session-id "$new"
   run_real "$@"
 }
 

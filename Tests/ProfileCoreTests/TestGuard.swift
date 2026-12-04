@@ -57,6 +57,10 @@ final class FakeRunner: ProcessRunning {
 struct FakeProcesses: ProcessInfoProviding {
     var alive: Set<Int32> = []
     var starts: [Int32: Date] = [:]
+    var names: [Int32: String] = [:]
+    var cwds: [Int32: String] = [:]
+    func name(pid: Int32) -> String? { names[pid] }
+    func cwd(pid: Int32) -> String? { cwds[pid] }
     func isAlive(pid: Int32) -> Bool { alive.contains(pid) }
     func startTime(pid: Int32) -> Date? { starts[pid] }
     func signal(pid: Int32, _ sig: Int32) -> Bool { true }

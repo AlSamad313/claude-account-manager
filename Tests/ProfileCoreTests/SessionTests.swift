@@ -67,7 +67,7 @@ private func writeRecord(_ s: Sandbox, _ p: Profile, pid: Int32, id: String, nam
         try writeRecord(s, b, pid: 3, id: "x", name: "From record")
         let rows = SessionIndex(locator: s.locator, processes: FakeProcesses(alive: [3], starts: [3: startDate])).sessions(for: [b]).rows
         #expect(rows.first { $0.sessionId == "x" }?.title == "From record")
-        #expect(rows.first { $0.sessionId == "y" }?.title == "Untitled")
+        #expect(rows.first { $0.sessionId == "y" }?.title == "w", "an untitled chat shows its folder")
     }
 
     @Test func aReusedPIDIsNotLiveAndABrokenFileIsCounted() throws {

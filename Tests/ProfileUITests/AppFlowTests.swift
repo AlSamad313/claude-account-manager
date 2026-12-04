@@ -464,6 +464,22 @@ private final class Counter: @unchecked Sendable {
         #expect(h.model.history == nil && h.model.sessionCost == nil && h.model.selectedRow == nil)
     }
 
+    /// Newer Claude Code may not have written a running chat's history file yet.
+    @Test func aChatWithNoHistoryFileSaysSo() async throws {
+        let h = try Harness()
+        let b = try h.store.defaultProfile()
+        try h.live(b, pid: 7, id: id)
+        await h.model.refresh()
+        h.model.selectSession(id)
+        await h.settle()
+        #expect(h.model.transcriptMissing)
+        try h.transcript(b, id: "22222222-3333-4444-5555-666666666666", title: "T", cwd: "/w")
+        await h.model.refresh()
+        h.model.selectSession("22222222-3333-4444-5555-666666666666")
+        await h.settle()
+        #expect(!h.model.transcriptMissing)
+    }
+
     @Test func aSessionWithNoRepliesHasAnEmptyHistory() async throws {
         let h = try Harness()
         let a = try h.store.create(displayName: "A", commandName: "a", color: "#000000")
@@ -576,11 +592,21 @@ private final class Counter: @unchecked Sendable {
                          extra: [#"{"type":"system","subtype":"away_summary","content":"Moved session loading off the main thread and added tests. Next, check the window on a real Mac. (disable recaps in /config)"}"#,
                                  #"{"type":"file-history-delta","trackingPath":"Sources/ProfileUI/AppModel.swift"}"#,
                                  #"{"type":"file-history-delta","trackingPath":"Tests/ProfileUITests/AppFlowTests.swift"}"#,
-                                 #"{"type":"pr-link","prUrl":"https://github.com/me/my-app/pull/12"}"#])
+                                 #"{"type":"pr-link","prUrl":"https://github.com/me/my-app/pull/12"}"#,
+                                 #"{"type":"assistant","message":{"id":"w1","model":"claude-fable-5-1","content":[{"type":"tool_use","id":"u1","name":"Write","input":{"file_path":"/Users/me/Projects/my-app/Sources/App.swift"}},{"type":"tool_use","id":"u2","name":"Edit","input":{"file_path":"/Users/me/Projects/my-app/README.md"}},{"type":"tool_use","id":"u3","name":"Edit","input":{"file_path":"/Users/me/Projects/my-app/Tests/AppTests.swift"}},{"type":"tool_use","id":"u4","name":"Write","input":{"file_path":"/Users/me/Projects/my-app/docs/guide.md"}},{"type":"tool_use","id":"u5","name":"Artifact","input":{"label":"Release notes"}}]}}"#,
+                                 #"{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"u5","content":"https://claude.ai/code/artifact/abc"}]}}"#])
         await h.model.refresh()
         h.model.selectSession(hid)
         await h.settle()
         save(SessionDetailView(model: h.model, scrolls: false).frame(width: 300), "session-detail", in: dir)
+        h.model.selectSession("running")
+        await h.settle()
+        save(SessionDetailView(model: h.model, scrolls: false).frame(width: 300), "session-not-saved", in: dir)
+        h.model.selectSession(hid)
+        await h.settle()
+        let o = try #require(h.model.sessionDetails?.outputs)
+        save(SessionOutputsView(outputs: o, pullRequests: ["https://github.com/me/my-app/pull/12"], folder: "/Users/me/Projects/my-app").frame(width: 300).padding(14), "outputs-closed", in: dir)
+        save(SessionOutputsView(outputs: o, pullRequests: ["https://github.com/me/my-app/pull/12"], folder: "/Users/me/Projects/my-app", startsOpen: true).frame(width: 300).padding(14), "outputs-open", in: dir)
         h.model.route = .add
         save(MenuPanelView(model: h.model, openWindow: {}), "add", in: dir)
         h.model.route = .stop(sessionId: "running")

@@ -17,9 +17,13 @@ public struct AppEnvironment {
     public var remover: ProfileRemover
     /// Where the shell files are bundled. Nil outside an app bundle.
     public var shellSource: URL?
+    /// Window titles and chat names. Nil in tests that don't need them.
+    public var titles: TitleSync?
+    public var naming: SessionNaming?
 
     public init(store: ProfileStore, login: LoginCoordinator, launcher: Launcher, index: SessionIndex, stopper: SessionStopper,
-                doctor: Doctor, installer: ShellInstaller, copier: SetupCopier, remover: ProfileRemover, shellSource: URL?) {
+                doctor: Doctor, installer: ShellInstaller, copier: SetupCopier, remover: ProfileRemover, shellSource: URL?,
+                titles: TitleSync? = nil, naming: SessionNaming? = nil) {
         self.store = store
         self.login = login
         self.launcher = launcher
@@ -30,6 +34,8 @@ public struct AppEnvironment {
         self.copier = copier
         self.remover = remover
         self.shellSource = shellSource
+        self.titles = titles
+        self.naming = naming
     }
 
     public static func live(locator: ConfigLocator = .current(), shellSource: URL?) -> AppEnvironment {
@@ -38,7 +44,8 @@ public struct AppEnvironment {
         let cli = ClaudeCLI(locator: locator, binary: .fromLoginShell(locator: locator))
         return AppEnvironment(store: store, login: LoginCoordinator(store: store, cli: cli), launcher: Launcher(store: store),
                               index: SessionIndex(locator: locator), stopper: SessionStopper(locator: locator),
-                              doctor: Doctor(locator: locator), installer: ShellInstaller(store: store), copier: SetupCopier(store: store, cli: cli), remover: ProfileRemover(store: store, cli: cli), shellSource: shellSource)
+                              doctor: Doctor(locator: locator), installer: ShellInstaller(store: store), copier: SetupCopier(store: store, cli: cli), remover: ProfileRemover(store: store, cli: cli), shellSource: shellSource,
+                              titles: TitleSync(), naming: SessionNaming(locator: locator, cli: cli))
     }
 }
 
@@ -71,6 +78,8 @@ public final class AppModel {
     public private(set) var sessionCost: SessionCost?
     /// The selected session's recap, changed files and pull requests, from a full read.
     public private(set) var sessionDetails: ModelHistory?
+    /// Claude Code hasn't written this chat's history file yet, so there is nothing to read.
+    public private(set) var transcriptMissing = false
     private var historyReader: (sessionId: String, reader: ModelHistory)?
     public var noticeText: String?
     public var errorText: String?
@@ -98,6 +107,9 @@ public final class AppModel {
     private var watcher: FileWatcher?
     private var visibleCount = 0
     private var ticker: Task<Void, Never>?
+    private var titleTicker: Task<Void, Never>?
+    private var namingBusy = false
+    private let namingQueue = DispatchQueue(label: "local.claude-profiles.naming")
     /// Replaced in tests. The panel opens on the last folder chosen, which macOS remembers.
     public var chooseFolder: (String) -> URL? = { name in
         let panel = NSOpenPanel()
@@ -207,6 +219,28 @@ public final class AppModel {
         if case .waiting(let id) = route { await pollLogin(profileId: id) }
     }
 
+    // MARK: Titles and names
+
+    /// Sets running chats' window titles, then names at most one untitled chat in the background.
+    public func syncTitles() async {
+        let env = env
+        guard let titles = env.titles else { return }
+        let current = profiles
+        guard case .success(let rows) = await onQueue({ () -> [SessionRow] in
+            env.index.live.pruneWrapperRecords()
+            let rows = env.index.sessions(for: current).rows
+            titles.sync(rows: rows, profiles: current)
+            return rows
+        }) else { return }
+        guard let naming = env.naming, !namingBusy, !current.isEmpty else { return }
+        namingBusy = true
+        let named = await withCheckedContinuation { c in
+            namingQueue.async { c.resume(returning: naming.nameNext(rows: rows, profiles: current)) }
+        }
+        namingBusy = false
+        if named { await tick() }
+    }
+
     // MARK: Model history
 
     public var selectedRow: SessionRow? { rows.first { $0.sessionId == selectedSessionId } }
@@ -217,6 +251,7 @@ public final class AppModel {
         history = nil
         sessionCost = nil
         sessionDetails = nil
+        transcriptMissing = false
         historyReader = nil
         if id != nil { lastAction = Task { await loadHistory() } }
     }
@@ -226,11 +261,13 @@ public final class AppModel {
         guard let row = selectedRow, let owner = profile(id: row.profileId) else { return }
         let env = env
         var reader = historyReader?.sessionId == row.sessionId ? historyReader!.reader : ModelHistory()
-        let result = await onQueue { () -> ModelHistory in
-            if let url = env.index.transcriptURL(sessionId: row.sessionId, profile: owner) { reader.update(url) }
-            return reader
+        let result = await onQueue { () -> (ModelHistory, Bool) in
+            guard let url = env.index.transcriptURL(sessionId: row.sessionId, profile: owner) else { return (reader, true) }
+            reader.update(url)
+            return (reader, false)
         }
-        guard selectedSessionId == row.sessionId, case .success(let updated) = result else { return }
+        guard selectedSessionId == row.sessionId, case .success(let (updated, missing)) = result else { return }
+        if transcriptMissing != missing { transcriptMissing = missing }
         historyReader = (row.sessionId, updated)
         if history != updated.spans { history = updated.spans }
         if sessionCost != updated.cost { sessionCost = updated.cost }
@@ -242,6 +279,13 @@ public final class AppModel {
     /// One watcher for the icon colour and for changes made with cpm, ignoring profile folders.
     public func startWatching() {
         guard watcher == nil else { return }
+        // Window titles follow chat names even while the panel is closed, so this runs all the time.
+        titleTicker = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.syncTitles()
+                try? await Task.sleep(for: .seconds(10))
+            }
+        }
         let locator = env.store.locator
         try? FileManager.default.createDirectory(at: locator.profilesRoot, withIntermediateDirectories: true)
         watcher = FileWatcher(paths: [locator.profilesRoot.path], ignoring: [locator.profilesDir.path, locator.logsDir.path, locator.profilesRoot.appendingPathComponent("run").path]) { [weak self] in

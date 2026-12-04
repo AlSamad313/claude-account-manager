@@ -83,6 +83,12 @@ public struct ModelHistory: Sendable {
     /// Paths relative to the session's folder, in the order they were first changed.
     public private(set) var changedFiles: [String] = []
     public private(set) var pullRequests: [String] = []
+    /// What the session produced: pages it published, files it wrote and files it sent to the user.
+    public private(set) var outputs = SessionOutputs()
+    private var pendingPages: [String: String] = [:]
+    /// The user's first two and latest three requests, for naming the chat. Never shown.
+    public private(set) var openingPrompts: [String] = []
+    public private(set) var recentPrompts: [String] = []
     private var offset: UInt64 = 0
     /// Claude Code writes one line per part of a reply (thinking, text, each tool call), all with
     /// the same message ID, so a reply is counted once per ID.
@@ -118,6 +124,18 @@ public struct ModelHistory: Sendable {
     }
 
     private mutating func take(_ line: Data) {
+        // A published page's link only appears in its tool's result.
+        if !pendingPages.isEmpty, TranscriptReader.contains(line[...], "\"tool_result\""), TranscriptReader.contains(line[...], "artifact"),
+           let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
+            takePageLinks(obj)
+            return
+        }
+        if TranscriptReader.contains(line[...], "\"user\""), !TranscriptReader.contains(line[...], "\"tool_result\""),
+           let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any], let prompt = Self.prompt(obj) {
+            if openingPrompts.count < 2 { openingPrompts.append(prompt) }
+            recentPrompts = Array((recentPrompts + [prompt]).suffix(3))
+            return
+        }
         let other = ["\"cost-state\"", "\"away_summary\"", "\"file-history-delta\"", "\"pr-link\""].contains { TranscriptReader.contains(line[...], $0) }
         guard other || (TranscriptReader.contains(line[...], "\"assistant\"") && TranscriptReader.contains(line[...], "\"model\"")),
               let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] else { return }
@@ -140,12 +158,70 @@ public struct ModelHistory: Sendable {
             break
         }
         guard let s = ModelSetting.from(obj) else { return }
+        // Before the duplicate check: each part of a reply has its own line, and tool calls are parts.
+        takeToolCalls(obj)
         if let id = (obj["message"] as? [String: Any])?["id"] as? String, !counted.insert(id).inserted { return }
         if spans.last?.setting == s {
             spans[spans.count - 1].replies += 1
         } else {
             spans.append(ModelSpan(setting: s, from: (obj["timestamp"] as? String).flatMap(Self.date), replies: 1))
         }
+    }
+
+    private mutating func takeToolCalls(_ obj: [String: Any]) {
+        guard let blocks = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
+        for b in blocks where b["type"] as? String == "tool_use" {
+            let input = b["input"] as? [String: Any] ?? [:]
+            switch b["name"] as? String {
+            case "Write", "Edit", "MultiEdit":
+                if let p = input["file_path"] as? String { outputs.addFile(p) }
+            case "NotebookEdit":
+                if let p = (input["notebook_path"] ?? input["file_path"]) as? String { outputs.addFile(p) }
+            case "SendUserFile":
+                for f in input["files"] as? [Any] ?? [] {
+                    if let p = (f as? String) ?? ((f as? [String: Any])?["path"] as? String) { outputs.addSent(p) }
+                }
+            case "Artifact":
+                // Only a publish makes a page. Reading, listing or opening one doesn't.
+                let action = input["action"] as? String
+                guard action == nil || action == "publish", input["asset"] as? Bool != true, let id = b["id"] as? String else { break }
+                let name = (input["label"] as? String) ?? (input["file_path"] as? String).map { ($0 as NSString).lastPathComponent }
+                pendingPages[id] = name ?? ""
+            default:
+                break
+            }
+        }
+    }
+
+    private mutating func takePageLinks(_ obj: [String: Any]) {
+        guard let blocks = (obj["message"] as? [String: Any])?["content"] as? [[String: Any]] else { return }
+        for b in blocks where b["type"] as? String == "tool_result" {
+            guard let id = b["tool_use_id"] as? String, let name = pendingPages.removeValue(forKey: id) else { continue }
+            let text: String
+            if let s = b["content"] as? String { text = s } else {
+                text = (b["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: " ")
+            }
+            if let r = text.range(of: #"https://claude\.ai/(code/)?artifact/[A-Za-z0-9_-]+"#, options: .regularExpression) {
+                outputs.addPage(name: name, url: String(text[r]))
+            }
+        }
+    }
+
+    /// A request the user typed. Not a tool result, command, reminder or note Claude Code added.
+    static func prompt(_ obj: [String: Any]) -> String? {
+        guard obj["type"] as? String == "user", obj["isMeta"] as? Bool != true, obj["isSidechain"] as? Bool != true,
+              obj["isCompactSummary"] as? Bool != true, let message = obj["message"] as? [String: Any] else { return nil }
+        let text: String
+        if let s = message["content"] as? String {
+            text = s
+        } else if let blocks = message["content"] as? [[String: Any]], !blocks.contains(where: { $0["type"] as? String == "tool_result" }) {
+            text = blocks.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined(separator: " ")
+        } else {
+            return nil
+        }
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, !["<command-", "<local-command", "<system-reminder", "<bash-", "Caveat:"].contains(where: t.hasPrefix) else { return nil }
+        return t
     }
 
     static func date(_ s: String) -> Date? {
@@ -171,3 +247,43 @@ public enum ModelNames {
         }
     }
 }
+
+/// What a session produced, in the order it first appeared. Temporary files are left out.
+public struct SessionOutputs: Equatable, Sendable {
+    public struct Page: Equatable, Sendable {
+        public var name: String
+        public var url: String
+    }
+
+    public private(set) var pages: [Page] = []
+    public private(set) var files: [String] = []
+    public private(set) var sent: [String] = []
+
+    public init() {}
+
+    public var isEmpty: Bool { pages.isEmpty && files.isEmpty && sent.isEmpty }
+
+    static func isTemporary(_ path: String) -> Bool {
+        ["/tmp/", "/private/tmp/", "/private/var/folders/", "/var/folders/"].contains(where: path.hasPrefix) || path.contains("/.claude/")
+    }
+
+    mutating func addFile(_ p: String) {
+        guard !Self.isTemporary(p), !files.contains(p), files.count < 2000 else { return }
+        files.append(p)
+    }
+
+    mutating func addSent(_ p: String) {
+        guard !sent.contains(p), sent.count < 500 else { return }
+        sent.append(p)
+    }
+
+    /// A page republished to the same link counts once, with its newest name.
+    mutating func addPage(name: String, url: String) {
+        if let i = pages.firstIndex(where: { $0.url == url }) {
+            if !name.isEmpty { pages[i].name = name }
+        } else if pages.count < 500 {
+            pages.append(Page(name: name, url: url))
+        }
+    }
+}
+
