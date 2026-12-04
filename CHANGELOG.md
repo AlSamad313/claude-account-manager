@@ -6,6 +6,20 @@ Newest first.
 
 ### Added
 
+- Every chat gets a name. Claude Code's own name or your `/rename` is used first. For chats Claude Code left untitled, the app asks
+  Haiku on that chat's own account for a short name, from a short excerpt. Until then, a chat shows its project folder.
+- A note in a chat's pane when Claude Code hasn't saved its history file yet, as with chats started fresh in newer versions, instead
+  of empty sections.
+- An Outputs section under each chat's cost, closed by default: pages it published, pull requests, files it wrote and files it sent
+  you. Each kind shows three items until you press "Show all", and a file opens in Finder.
+- Terminal windows are titled "Profile · chat name", so you can tell which window runs which chat.
+
+### Fixed
+
+- Running chats were no longer detected, because Claude Code stopped writing `sessions/<pid>.json`. The wrapper now records each chat
+  it starts, with an ID it chooses, and the app also uses the names of Claude Code's `.key` files, never their contents. Safety checks
+  see running chats again.
+
 - macOS: the window's session list shows each session's model and effort level. Selecting a session opens a pane with every model or
   effort switch made in it, with times and reply counts. Read from the transcript, so nothing extra is recorded.
 - macOS: a summary of what each session worked on, in the pane and as a tooltip on its title: Claude Code's own recap, the files it changed

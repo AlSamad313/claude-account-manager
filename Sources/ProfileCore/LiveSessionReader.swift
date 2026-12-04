@@ -4,6 +4,15 @@ public protocol ProcessInfoProviding {
     func isAlive(pid: Int32) -> Bool
     func startTime(pid: Int32) -> Date?
     func signal(pid: Int32, _ sig: Int32) -> Bool
+    /// The process's short name, such as "claude".
+    func name(pid: Int32) -> String?
+    /// The process's current folder.
+    func cwd(pid: Int32) -> String?
+}
+
+extension ProcessInfoProviding {
+    public func name(pid: Int32) -> String? { nil }
+    public func cwd(pid: Int32) -> String? { nil }
 }
 
 public struct ProcessInfoProvider: ProcessInfoProviding {
@@ -24,6 +33,20 @@ public struct ProcessInfoProvider: ProcessInfoProviding {
     }
 
     public func signal(pid: Int32, _ sig: Int32) -> Bool { kill(pid, sig) == 0 }
+
+    public func name(pid: Int32) -> String? {
+        var buffer = [CChar](repeating: 0, count: 256)
+        guard proc_name(pid, &buffer, UInt32(buffer.count)) > 0 else { return nil }
+        return String(cString: buffer)
+    }
+
+    public func cwd(pid: Int32) -> String? {
+        var info = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.size)
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, size) == size else { return nil }
+        let path = withUnsafeBytes(of: info.pvi_cdir.vip_path) { raw in String(decoding: raw.prefix { $0 != 0 }, as: UTF8.self) }
+        return path.isEmpty ? nil : path
+    }
 }
 
 public struct LiveRecord: Equatable, Sendable {
@@ -36,8 +59,12 @@ public struct LiveRecord: Equatable, Sendable {
     public var name: String?
 }
 
-/// Reader for sessions/*.json. Never opens the .key files beside them. Results are not filtered,
-/// because the display filter must never apply to safety checks.
+/// Finds running sessions three ways, best first:
+/// 1. Claude Code's sessions/<pid>.json records, when it writes them. Newer versions don't.
+/// 2. The wrapper's records in ~/.claude-profiles/run/live, which name the chat exactly.
+/// 3. The names of Claude Code's sessions/<pid>.<hash>.key files. Only the name is used, for the
+///    process ID; the file itself holds a token and is never opened. The chat is unknown then.
+/// Results are not filtered, because the display filter must never apply to safety checks.
 public struct LiveSessionReader {
     public let locator: ConfigLocator
     public let processes: ProcessInfoProviding
@@ -91,7 +118,66 @@ public struct LiveSessionReader {
                 unreadableRecent = true
             }
         }
+        var seen = Set(records.map(\.pid))
+        for r in wrapperRecords(p) + keyRecords(names) where !seen.contains(r.pid) {
+            records.append(r)
+            seen.insert(r.pid)
+        }
         return (records, unreadableRecent)
+    }
+
+    public var wrapperDir: URL { locator.profilesRoot.appendingPathComponent("run/live") }
+
+    /// A wrapper record counts only while its process runs and started just before the record was
+    /// written, so a reused process ID never matches.
+    private func wrapperRecords(_ p: Profile) -> [LiveRecord] {
+        let fm = FileManager.default
+        var out: [LiveRecord] = []
+        for name in (try? fm.contentsOfDirectory(atPath: wrapperDir.path)) ?? [] where name.hasSuffix(".json") {
+            guard let data = try? Data(contentsOf: wrapperDir.appendingPathComponent(name)),
+                  let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  o["profileId"] as? String == p.id, let pid = (o["pid"] as? NSNumber)?.int32Value,
+                  let started = (o["started"] as? NSNumber)?.doubleValue,
+                  let actual = Self.verified(pid: pid, startedAround: started, processes) else { continue }
+            let sid = (o["sessionId"] as? String).flatMap { UUID(uuidString: $0) != nil ? $0.lowercased() : nil }
+            out.append(LiveRecord(pid: pid, sessionId: sid ?? Self.unknownChatID(pid), procStart: actual,
+                                  cwd: (o["cwd"] as? String) ?? processes.cwd(pid: pid), status: nil, entrypoint: "cli", name: nil))
+        }
+        return out
+    }
+
+    static func verified(pid: Int32, startedAround started: Double, _ processes: ProcessInfoProviding) -> Date? {
+        guard processes.isAlive(pid: pid), let actual = processes.startTime(pid: pid) else { return nil }
+        let gap = started - actual.timeIntervalSince1970
+        return gap >= -2 && gap <= 120 ? actual : nil
+    }
+
+    /// From file names alone. A process that is no longer Claude Code means the ID was reused.
+    private func keyRecords(_ names: [String]) -> [LiveRecord] {
+        names.compactMap { name -> LiveRecord? in
+            guard name.hasSuffix(".key"), let m = name.wholeMatch(of: #/(\d+)\.[0-9a-f]{64}\.key/#),
+                  let pid = Int32(m.1), processes.isAlive(pid: pid) else { return nil }
+            if let n = processes.name(pid: pid), !n.lowercased().contains("claude") { return nil }
+            return LiveRecord(pid: pid, sessionId: Self.unknownChatID(pid), procStart: processes.startTime(pid: pid),
+                              cwd: processes.cwd(pid: pid), status: nil, entrypoint: "cli", name: nil)
+        }
+    }
+
+    /// A running process whose chat isn't known. Not a UUID, so it can never be resumed.
+    public static func unknownChatID(_ pid: Int32) -> String { "running-\(pid)" }
+
+    /// Deletes wrapper records whose process has ended. They live in the app's own folder.
+    public func pruneWrapperRecords() {
+        let fm = FileManager.default
+        for name in (try? fm.contentsOfDirectory(atPath: wrapperDir.path)) ?? [] where name.hasSuffix(".json") || name.hasSuffix(".tmp") {
+            let url = wrapperDir.appendingPathComponent(name)
+            guard let m = (try? fm.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date, Date().timeIntervalSince(m) > 120 else { continue }
+            let o = (try? Data(contentsOf: url)).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+            let pid = (o?["pid"] as? NSNumber)?.int32Value
+            let started = (o?["started"] as? NSNumber)?.doubleValue
+            if let pid, let started, Self.verified(pid: pid, startedAround: started, processes) != nil { continue }
+            try? fm.removeItem(at: url)
+        }
     }
 
     static func parse(_ url: URL) -> LiveRecord? {

@@ -16,6 +16,14 @@ public struct ProcessResult: Equatable, Sendable {
 
 public protocol ProcessRunning {
     func run(executable: String, args: [String], env: LaunchEnv?, timeout: TimeInterval) -> ProcessResult
+    /// The same, with `input` written to standard input, so it never shows in the process list.
+    func run(executable: String, args: [String], env: LaunchEnv?, timeout: TimeInterval, input: Data?) -> ProcessResult
+}
+
+extension ProcessRunning {
+    public func run(executable: String, args: [String], env: LaunchEnv?, timeout: TimeInterval, input: Data?) -> ProcessResult {
+        run(executable: executable, args: args, env: env, timeout: timeout)
+    }
 }
 
 /// The one Swift API for running external commands.
@@ -23,6 +31,10 @@ public struct ProcessRunner: ProcessRunning {
     public init() {}
 
     public func run(executable: String, args: [String], env: LaunchEnv?, timeout: TimeInterval) -> ProcessResult {
+        run(executable: executable, args: args, env: env, timeout: timeout, input: nil)
+    }
+
+    public func run(executable: String, args: [String], env: LaunchEnv?, timeout: TimeInterval, input: Data?) -> ProcessResult {
         let p = Process()
         p.executableURL = URL(fileURLWithPath: executable)
         p.arguments = args
@@ -33,7 +45,8 @@ public struct ProcessRunner: ProcessRunning {
         let outPipe = Pipe(), errPipe = Pipe()
         p.standardOutput = outPipe
         p.standardError = errPipe
-        p.standardInput = FileHandle.nullDevice
+        let inPipe = input.map { _ in Pipe() }
+        p.standardInput = inPipe ?? FileHandle.nullDevice
 
         let box = OutputBox()
         let group = DispatchGroup()
@@ -58,6 +71,14 @@ public struct ProcessRunner: ProcessRunning {
         }
         try? outPipe.fileHandleForWriting.close()
         try? errPipe.fileHandleForWriting.close()
+        if let inPipe, let input {
+            // Written off this thread, so a full pipe cannot stop the timeout below.
+            let writer = inPipe.fileHandleForWriting
+            DispatchQueue.global().async {
+                try? writer.write(contentsOf: input)
+                try? writer.close()
+            }
+        }
 
         var timedOut = false
         let deadline = Date().addingTimeInterval(timeout)
