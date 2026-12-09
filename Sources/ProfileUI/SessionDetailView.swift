@@ -1,3 +1,4 @@
+import AppKit
 import ProfileCore
 import SwiftUI
 
@@ -18,18 +19,48 @@ struct SessionDetailView: View {
     private func content(_ row: SessionRow) -> some View {
         VStack(alignment: .leading, spacing: 16) {
             header(row)
-            summary(row)
-            now(row)
-            switches
-            cost(row)
+            if model.transcriptMissing {
+                notSaved(row)
+            } else {
+                details(row)
+            }
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// Newer Claude Code doesn't write a chat's history file until later, often when the chat ends.
+    private func notSaved(_ row: SessionRow) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Claude Code hasn't saved this chat yet", systemImage: "clock").font(.system(size: 12.5, weight: .medium))
+            Text(row.live
+                 ? "Its summary, models, cost and outputs will appear here once Claude Code saves it, likely when the chat ends. Type /exit in the chat when you're done with it."
+                 : "There's no history file for this chat, so there's nothing to show.")
+                .font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func details(_ row: SessionRow) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            summary(row)
+            now(row)
+            switches
+            cost(row)
+            SessionOutputsView(outputs: model.sessionDetails?.outputs ?? SessionOutputs(), pullRequests: model.sessionDetails?.pullRequests ?? [],
+                               folder: row.cwd)
+        }
+    }
+
     private func header(_ row: SessionRow) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(row.title).font(.system(size: 14, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+            if row.hasName, !row.hasOwnName {
+                Text("Named by this app with Claude. Use /rename in the chat to choose your own.").font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 6) {
                 ProfileBadge(color: model.profile(id: row.profileId)?.color ?? "#8A8F98", size: 9)
                 Text(model.profile(id: row.profileId)?.displayName ?? "Unknown")
@@ -87,26 +118,12 @@ struct SessionDetailView: View {
     private func summary(_ row: SessionRow) -> some View {
         let details = model.sessionDetails
         let recap = details?.recap ?? row.recap
-        let files = details?.changedFiles ?? []
-        let prs = details?.pullRequests ?? []
         return VStack(alignment: .leading, spacing: 6) {
             sectionTitle("Summary")
             if let recap {
                 Text(recap).font(.system(size: 12.5)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             } else {
                 note("No recap yet. Claude Code writes these itself, and not every session has one.")
-            }
-            if !files.isEmpty {
-                Text(files.count == 1 ? "Changed 1 file" : "Changed \(files.count) files").font(.system(size: 12, weight: .medium)).padding(.top, 2)
-                ForEach(files.suffix(6), id: \.self) { f in
-                    Text(f).font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
-                }
-                if files.count > 6 { note("and \(files.count - 6) more") }
-            }
-            ForEach(prs, id: \.self) { u in
-                if let url = URL(string: u) {
-                    Link(destination: url) { Text(url.pathComponents.suffix(3).joined(separator: "/")).font(.system(size: 12)) }
-                }
             }
         }
     }
@@ -159,3 +176,92 @@ struct SessionDetailView: View {
 
     private func label(_ t: String) -> some View { Text(t).foregroundStyle(.secondary) }
 }
+
+/// Collapsed to one line by default, so the pane stays short. Each kind shows three items until
+/// "Show all" is pressed.
+struct SessionOutputsView: View {
+    let outputs: SessionOutputs
+    let pullRequests: [String]
+    let folder: String?
+    @State private var open: Bool
+    @State private var showAll: Set<String> = []
+
+    /// `startsOpen` is for rendering to an image; on screen it starts closed.
+    init(outputs: SessionOutputs, pullRequests: [String], folder: String?, startsOpen: Bool = false) {
+        self.outputs = outputs
+        self.pullRequests = pullRequests
+        self.folder = folder
+        _open = State(initialValue: startsOpen)
+    }
+
+    private var summary: String {
+        var parts: [String] = []
+        func add(_ n: Int, _ one: String, _ many: String) { if n > 0 { parts.append(n == 1 ? "1 \(one)" : "\(n) \(many)") } }
+        add(outputs.pages.count, "page", "pages")
+        add(pullRequests.count, "pull request", "pull requests")
+        add(outputs.files.count, "file", "files")
+        add(outputs.sent.count, "file sent", "files sent")
+        return parts.isEmpty ? "None" : parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                open.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Text("OUTPUTS").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                    Text(summary).font(.system(size: 11.5)).foregroundStyle(.secondary).lineLimit(1)
+                    Spacer(minLength: 0)
+                    Image(systemName: open ? "chevron.down" : "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(.tertiary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(outputs.isEmpty && pullRequests.isEmpty)
+            if open {
+                group("Pages", outputs.pages.map { p in AnyView(Link(destination: URL(string: p.url)!) { Text(p.name.isEmpty ? "Page" : p.name).lineLimit(1) }) })
+                group("Pull requests", pullRequests.compactMap { u in
+                    URL(string: u).map { url in AnyView(Link(destination: url) { Text(url.pathComponents.suffix(3).joined(separator: "/")).lineLimit(1) }) }
+                })
+                group("Files", outputs.files.map(fileRow))
+                group("Sent to you", outputs.sent.map(fileRow))
+            }
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ items: [AnyView]) -> some View {
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("\(title) (\(items.count))").font(.system(size: 12, weight: .medium))
+                let all = showAll.contains(title)
+                ForEach(Array((all ? items : Array(items.prefix(3))).enumerated()), id: \.offset) { _, item in
+                    item.font(.system(size: 11.5))
+                }
+                if items.count > 3 {
+                    Button(all ? "Show less" : "Show all \(items.count)") {
+                        if all { showAll.remove(title) } else { showAll.insert(title) }
+                    }
+                    .buttonStyle(.link).font(.system(size: 11))
+                }
+            }
+        }
+    }
+
+    /// Relative to the chat's folder when inside it. Clicking shows the file in Finder, if it still exists.
+    private func fileRow(_ path: String) -> AnyView {
+        let home = NSHomeDirectory()
+        var shown = path
+        if let folder, path.hasPrefix(folder + "/") { shown = String(path.dropFirst(folder.count + 1)) }
+        else if path.hasPrefix(home + "/") { shown = "~" + path.dropFirst(home.count) }
+        let exists = FileManager.default.fileExists(atPath: path)
+        return AnyView(Button {
+            NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+        } label: {
+            Text(shown).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.head)
+                .foregroundStyle(exists ? Color.accentColor : Color.secondary)
+        }
+        .buttonStyle(.plain).disabled(!exists).help(exists ? "Show in Finder" : "No longer exists"))
+    }
+}
+

@@ -153,6 +153,39 @@ has "profile-label prints the name" "$output" "Personal"
 output=$(env -i HOME=$home PATH=$stubpath zsh $r/bin/profile-label nosuch)
 [[ -z $output ]] && ok || fail "profile-label prints nothing for an unknown ID" "$output"
 
+# The wrapper records which terminal each chat runs in, so the app can title the window.
+live=$r/run/live
+# Never plain cat on a glob: with no match, cat would wait for input.
+record() { local f=( $live/*.json(N) ); (( $#f )) && cat $f[1]; return 0 }
+recorded() { local f=( $live/*.json(N) ); print -r -- $#f }
+print -r -- builtin > $r/default
+rm -rf $live
+run CPM_RECORD_WITHOUT_TTY=1 -- zsh $r/bin/claude
+sid=${${output#*ARGS=--session-id }%%$'\n'*}
+[[ $sid =~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ]] && ok || fail "a new chat gets an ID chosen by the wrapper" "$output"
+[[ $(recorded) == 1 ]] && ok || fail "one record for the chat" "$output"
+has "the record names the chat" "$(record)" "\"sessionId\":\"$sid\""
+has "and the account" "$(record)" '"profileId":"builtin"'
+f=( $live/*.json(N) )
+[[ -n $f[1] && $(stat -f %Lp $f[1]) == 600 ]] && ok || fail "the record is private"
+rm -rf $live
+run CPM_RECORD_WITHOUT_TTY=1 -- zsh $r/bin/claude --flag
+has "other arguments are left alone" "$output" "ARGS=--flag"
+hasnt "and get no chosen ID" "$output" "--session-id"
+has "the record has no chat ID then" "$(record)" '"sessionId":""'
+rm -rf $live
+rid=$(uuidgen | tr 'A-Z' 'a-z')
+run CPM_RECORD_WITHOUT_TTY=1 -- zsh $r/bin/claude --resume $rid
+has "a resumed chat is recorded by its ID" "$(record)$output" "\"sessionId\":\"$rid\""
+rm -rf $live
+run -- zsh $r/bin/claude
+[[ $(recorded) == 0 ]] && ok || fail "without a terminal nothing is recorded" "$(record)"
+weird="$home/we\"ird\\dir"
+mkdir -p "$weird"
+rm -rf $live
+(cd "$weird" && env -i HOME=$home PATH=$stubpath CPM_RECORD_WITHOUT_TTY=1 zsh $r/bin/claude </dev/null >/dev/null 2>&1)
+python3 -I -c 'import json,sys,glob; d=json.load(open(glob.glob(sys.argv[1]+"/*.json")[0])); sys.exit(0 if d["cwd"].endswith("we\"ird\\dir") else 1)' $live 2>/dev/null && ok || fail "a folder with quotes and backslashes stays valid JSON" "$(record)"
+
 rm -rf $home
 print -r -- "$passes passed, $fails failed"
 (( fails == 0 ))

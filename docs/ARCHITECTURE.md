@@ -63,7 +63,8 @@ Every change must keep these. Many have tests, and a pull request that breaks on
 **Logins and data**
 
 1. **Never write to `~/.claude` or `~/.claude.json`.** The built-in profile can be copied from, but never into, and can't be removed.
-2. **Never read login tokens, or the `.key` files beside session records.** List Keychain item names only. Delete only the item recorded for a profile being removed, and never the plain `Claude Code-credentials` item.
+2. **Never read login tokens, or open the `.key` files in `sessions/`.** Their names (`<pid>.<hash>.key`) may be listed to see
+   which processes run; their contents hold a token and are never read. List Keychain item names only. Delete only the item recorded for a profile being removed, and never the plain `Claude Code-credentials` item.
 3. **Never put a secret in a log, an error message or the screen.** `env` and `headers` values stay masked, whatever they look like.
 4. **Never remove `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or `CLAUDE_CODE_OAUTH_TOKEN`.** Warn instead.
 5. **Delete by moving to the Trash,** so a mistake can be undone.
@@ -76,6 +77,11 @@ Every change must keep these. Many have tests, and a pull request that breaks on
 9. **No login-wide environment setting.** `launchctl setenv` splits the desktop app's files between folders ([S0 check 12](S0-results.md)).
 
 **Running things**
+
+- **Window titles come only from cleaned text.** Every name written to a terminal goes through `TitleText.clean`, which removes control
+  and formatting characters, so a chat name can never act as a terminal command.
+- **Naming sends only a short excerpt, to the chat's own account.** The first and latest requests, files changed and Claude Code's
+  recap, never tool output, through standard input, with no tools, hooks or plugins, and not saved as a session.
 
 10. **Quote every value that reaches a shell.** A `.command` file may only change folder and run `claude-as`, and a folder value is used only as `"$dir"`. Folder names come from transcripts, so treat them as hostile.
 11. **Never edit the user's shell files.** Print the lines for them to add.
@@ -94,10 +100,13 @@ Every change must keep these. Many have tests, and a pull request that breaks on
 
 These aren't public APIs, and they may change:
 
-- `sessions/<pid>.json`: pid, start time, session ID, folder, status, entry point
+- `sessions/<pid>.json`: pid, start time, session ID, folder, status, entry point. Claude Code stopped writing these in late 2026,
+  so running chats also come from the wrapper's records in `~/.claude-profiles/run/live` (written for each chat it starts in a
+  terminal, with a chat ID it chooses through `--session-id`) and from `.key` file names
 - `projects/*/*.jsonl`: transcripts, including the title lines, and each reply's `message.model`, `perTurnEffort`
   (or `effort` in older files), `message.id`, `isSidechain` and `timestamp`, and `cost-state` lines with `modelUsage.*.costUSD`,
-  `totalCostUSD` and `hasUnknownModelCost`, `away_summary` recaps, `file-history-delta` paths and `pr-link` URLs
+  `totalCostUSD` and `hasUnknownModelCost`, `away_summary` recaps, `file-history-delta` paths, `pr-link` URLs, and the
+  `Write`, `Edit`, `NotebookEdit`, `SendUserFile` and `Artifact` tool calls, with the page link from an `Artifact` publish's result
 - `.claude.json`: account details and `mcpServers`
 - The Keychain naming rule, and the commands `claude auth`, `claude mcp` and `claude plugin`
 

@@ -38,12 +38,12 @@ public struct ClaudeCLI {
         return r.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private func run(_ args: [String], profile: Profile, timeout: TimeInterval) -> ProcessResult {
+    func run(_ args: [String], profile: Profile, timeout: TimeInterval, input: Data? = nil) -> ProcessResult {
         guard let real = binary.realBinary() else {
             return ProcessResult(stderr: "Cannot find the real claude binary on PATH.", exitCode: 127)
         }
         var env = locator.environment(for: profile)
         env.set["PATH"] = binary.path  // plugin commands run git
-        return runner.run(executable: real.path, args: args, env: env, timeout: timeout)
+        return runner.run(executable: real.path, args: args, env: env, timeout: timeout, input: input)
     }
 }

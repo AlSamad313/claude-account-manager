@@ -285,6 +285,12 @@ This is the step most likely to feel broken, so watch it closely.
 - [ ] **7.7 Settings.** "⋯", Settings… on Work. Change the name to `Work2` and the colour, then Done. **Expect:** the row and dot update, and the command stays `work`. A new `claude-as work` shows `● Work2`.
       Change it back. On `main`, **Expect:** no Remove button, and a note that it is your existing `~/.claude`.
 - [ ] **7.8 The window.** Open window…. **Expect:** a sidebar and a table. Selecting a profile filters, and the New Terminal button follows the selection. Right-click a profile: New Terminal, Open VS Code, Make default, Settings….
+- [ ] **7.8a Window titles and names.** Open the app and start a new chat with New Terminal. **Expect:** the window title shows
+      "Profile · folder" within about 10 seconds, then "Profile · chat name" once the chat has a name. Use `/rename` in the chat.
+      **Expect:** the title follows within about 10 seconds. In the list, untitled chats show their folder, and after a few replies a
+      short name.
+- [ ] **7.8c Outputs.** Click a chat that wrote files or published a page. **Expect:** under the cost, one line such as "Outputs · 1 page ·
+      12 files", closed. Clicking it shows up to three of each, "Show all" shows the rest, a page opens in the browser and a file in Finder.
 - [ ] **7.8b Model and effort.** In the window, check the Model and Effort columns match what you chose in Claude Code. In a running session, type
       `/model` and pick another model, send a message, then click that session. **Expect:** the pane on the right lists both models, with times,
       within a few seconds. Do the same with `/effort`.

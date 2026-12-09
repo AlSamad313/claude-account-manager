@@ -226,6 +226,7 @@ private func write(_ s: Sandbox, _ lines: [String], name: String = "t.jsonl") th
             if let r = full.recap { recaps += 1; let l = TranscriptReader.summary(of: url)?.recap; if l == nil { blankRecaps += 1 } else if l != r { wrongRecaps += 1 } else { recapAgree += 1 } }
             if !full.changedFiles.isEmpty { withFiles += 1 }
             if !full.pullRequests.isEmpty { withPRs += 1 }
+            if !full.outputs.isEmpty { print("REAL outputs", "pages", full.outputs.pages.count, "files", full.outputs.files.count, "sent", full.outputs.sent.count, "prs", full.pullRequests.count) }
             if let c = full.cost {
                 costed += 1
                 if let l = TranscriptReader.summary(of: url)?.cost, l != c { wrongCosts += 1 } else { costAgree += 1 }
@@ -237,3 +238,52 @@ private func write(_ s: Sandbox, _ lines: [String], name: String = "t.jsonl") th
         print("REAL sessions with switches:", switched, "list matches history:", agree, "of", checked, String(format: "in %.2f s", Date().timeIntervalSince(start)))
     }
 }
+
+@Suite struct SessionOutputsTests {
+    private func j(_ o: [String: Any]) -> String {
+        String(decoding: try! JSONSerialization.data(withJSONObject: o, options: [.sortedKeys]), as: UTF8.self)
+    }
+    private func call(_ id: String, msg: String, _ name: String, _ input: [String: Any]) -> String {
+        j(["type": "assistant", "message": ["id": msg, "model": "claude-opus-5-5", "content": [["type": "tool_use", "id": id, "name": name, "input": input]]]])
+    }
+    private func result(_ id: String, _ text: String) -> String {
+        j(["type": "user", "message": ["content": [["type": "tool_result", "tool_use_id": id, "content": text]]]])
+    }
+
+    @Test func filesPagesAndSentFilesAreCollected() throws {
+        let s = try Sandbox(); defer { s.cleanup() }
+        let url = s.home.appendingPathComponent("t.jsonl")
+        let lines = [
+            call("t1", msg: "m1", "Write", ["file_path": "/Users/me/app/README.md", "content": "x"]),
+            call("t2", msg: "m1", "Edit", ["file_path": "/Users/me/app/Sources/A.swift"]),
+            call("t3", msg: "m2", "Write", ["file_path": "/private/tmp/scratch/notes.md"]),
+            call("t4", msg: "m2", "Edit", ["file_path": "/Users/me/app/README.md"]),
+            call("t5", msg: "m3", "Artifact", ["file_path": "/Users/me/app/report.html"]),
+            result("t5", "Published: https://claude.ai/code/artifact/abc-123 and more text"),
+            call("t6", msg: "m4", "Artifact", ["action": "read", "url": "https://claude.ai/artifact/zzz"]),
+            result("t6", "https://claude.ai/artifact/zzz contents"),
+            call("t7", msg: "m5", "Artifact", ["file_path": "/Users/me/app/report.html", "label": "Final report"]),
+            result("t7", "Updated https://claude.ai/code/artifact/abc-123"),
+            call("t8", msg: "m6", "SendUserFile", ["files": ["/Users/me/app/out.zip"], "caption": "c"]),
+        ]
+        try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: url)
+        var h = ModelHistory()
+        h.update(url)
+        let o = h.outputs
+        #expect(o.files == ["/Users/me/app/README.md", "/Users/me/app/Sources/A.swift"], "once each, temporary files left out")
+        #expect(o.pages == [.init(name: "Final report", url: "https://claude.ai/code/artifact/abc-123")], "a republish counts once; reading a page isn't an output")
+        #expect(o.sent == ["/Users/me/app/out.zip"])
+        #expect(h.spans.map(\.replies) == [6], "tool calls don't change the reply count")
+    }
+
+    @Test func aSessionWithNoOutputsIsEmpty() throws {
+        let s = try Sandbox(); defer { s.cleanup() }
+        let url = s.home.appendingPathComponent("t.jsonl")
+        try Data((call("t1", msg: "m1", "Read", ["file_path": "/Users/me/a"]) + "\n").utf8).write(to: url)
+        #expect(ModelHistory.read(url).count == 1)
+        var h = ModelHistory()
+        h.update(url)
+        #expect(h.outputs.isEmpty)
+    }
+}
+

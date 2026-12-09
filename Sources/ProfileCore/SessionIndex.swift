@@ -18,6 +18,10 @@ public struct SessionRow: Equatable, Sendable {
     public var cost: SessionCost? = nil
     /// Claude Code's newest recap of the session, if it wrote one.
     public var recap: String? = nil
+    /// The title is a real name, not "Untitled".
+    public var hasName: Bool = false
+    /// The name comes from Claude Code or from /rename, rather than from this app.
+    public var hasOwnName: Bool = false
 }
 
 public struct SessionIndexResult: Equatable, Sendable {
@@ -33,11 +37,15 @@ public final class SessionIndex {
 
     public let locator: ConfigLocator
     public let live: LiveSessionReader
+    /// Names this app gave to chats Claude Code left untitled. Read on each listing.
+    public var generatedNames: () -> [String: String]
     private var cache: [String: (size: Int, modified: Date, summary: TranscriptSummary?)] = [:]
 
     public init(locator: ConfigLocator, processes: ProcessInfoProviding = ProcessInfoProvider()) {
         self.locator = locator
         self.live = LiveSessionReader(locator: locator, processes: processes)
+        let names = SessionNameStore(locator: locator)
+        self.generatedNames = { names.names() }
     }
 
     public func sessions(for profiles: [Profile]) -> SessionIndexResult {
@@ -45,6 +53,7 @@ public final class SessionIndex {
         var failures = 0
         for p in profiles {
             let (summaries, failed) = transcripts(of: p)
+            let generated = generatedNames()
             failures += failed
             var byId = Dictionary(summaries.map { ($0.sessionId, $0) }, uniquingKeysWith: { a, b in a.lastActivity > b.lastActivity ? a : b })
             // A live record with no transcript yet still gives a row. If a session has several
@@ -54,9 +63,9 @@ public final class SessionIndex {
             for r in liveRecords { recordById[r.sessionId] = r }
             for (id, rec) in recordById {
                 let t = byId.removeValue(forKey: id)
-                rows.append(row(p, id: id, summary: t, record: rec))
+                rows.append(row(p, id: id, summary: t, record: rec, generated: generated[id]))
             }
-            for (id, t) in byId { rows.append(row(p, id: id, summary: t, record: nil)) }
+            for (id, t) in byId { rows.append(row(p, id: id, summary: t, record: nil, generated: generated[id])) }
         }
         let shown = rows.filter { row in
             guard let e = row.entrypoint else { return true }
@@ -89,12 +98,18 @@ public final class SessionIndex {
         return a.sessionId < b.sessionId
     }
 
-    private func row(_ p: Profile, id: String, summary t: TranscriptSummary?, record r: LiveRecord?) -> SessionRow {
-        let name = r?.name.flatMap { $0.isEmpty ? nil : $0 }
-        return SessionRow(profileId: p.id, sessionId: id, cwd: r?.cwd ?? t?.cwd, title: name ?? t?.title ?? "Untitled",
+    private func row(_ p: Profile, id: String, summary t: TranscriptSummary?, record r: LiveRecord?, generated: String?) -> SessionRow {
+        let own = r?.name.flatMap { $0.isEmpty ? nil : $0 } ?? t?.title
+        let cwd = r?.cwd ?? t?.cwd
+        // Until a chat has a name, its project folder says more than "Untitled".
+        let folder = cwd.flatMap { $0 == locator.home.path || $0 == "/" ? nil : ($0 as NSString).lastPathComponent }
+        var row = SessionRow(profileId: p.id, sessionId: id, cwd: cwd, title: own ?? generated ?? folder ?? "Untitled",
                           lastActivity: t?.lastActivity ?? Date(), live: r != nil, status: r?.status,
                           entrypoint: r?.entrypoint ?? t?.entrypoint, pid: r?.pid, procStart: r?.procStart,
                           mayBeStale: r != nil && r?.procStart == nil, setting: t?.setting, cost: t?.cost, recap: t?.recap)
+        row.hasName = own != nil || generated != nil
+        row.hasOwnName = own != nil
+        return row
     }
 
     private func transcripts(of p: Profile) -> ([TranscriptSummary], Int) {
