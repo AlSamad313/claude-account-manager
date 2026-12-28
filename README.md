@@ -89,6 +89,14 @@ cpm stop <sessionId>              # asks first; interrupt, then terminate. The w
 cpm code work                     # open VS Code on a profile. Quit VS Code first if it is running
 ```
 
+**Crashed sessions come back.** The wrapper writes a hidden ledger file for each chat it starts in a terminal
+(`~/.claude-profiles/run/ledger`), saying how it ended. If Claude Code crashes, or a shutdown or Mac crash cuts a chat off, the
+app reopens it once, on its account and in its folder. Closing a window, `/exit` and Stop are left alone. The app opens at login
+for this; both can be turned off in its window.
+
+**"Transcript saving is off for this session"** is Claude Code's own notice: it isn't saving that chat's history, so the chat
+can't be resumed later. The app still lists it as "Not saved", and Reopen starts a new chat in the same folder.
+
 ## Limits
 
 - **The desktop app and Cowork stay on their own login.** The desktop app ignores a custom data folder in signed builds, so this tool can't open it on a second account.

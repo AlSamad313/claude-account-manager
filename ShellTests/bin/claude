@@ -7,3 +7,6 @@ print -r -- "TITLE_OFF=${CLAUDE_CODE_DISABLE_TERMINAL_TITLE-<unset>}"
 print -r -- "API_KEY=${ANTHROPIC_API_KEY-<unset>}"
 print -r -- "AUTH_TOKEN=${ANTHROPIC_AUTH_TOKEN-<unset>}"
 print -r -- "OAUTH_TOKEN=${CLAUDE_CODE_OAUTH_TOKEN-<unset>}"
+# Ledger tests: STUB_EXIT ends with that code, STUB_SLEEP waits to be signalled.
+[[ -n ${STUB_SLEEP-} ]] && { print -r -- "PID=$$"; sleep $STUB_SLEEP & wait; }
+exit ${STUB_EXIT:-0}

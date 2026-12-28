@@ -6,6 +6,13 @@ Newest first.
 
 ### Added
 
+- macOS: sessions that crash come back by themselves. The wrapper keeps a hidden ledger in `~/.claude-profiles/run/ledger`, one
+  file per chat started in a terminal, saying how it ended. The app reopens a chat that crashed or that a shutdown or Mac crash cut
+  off, once, on its account and in its folder. A window you close, `/exit` or Stop is left alone. Turn it off with "Reopen crashed
+  sessions" in the window. The app now opens at login, so chats come back after a restart; "Open at login" turns that off.
+- macOS: a chat Claude Code saved no history for stays in the list, marked "Not saved", instead of vanishing when it ends. Reopen
+  starts a new chat in its folder, because there is nothing to resume.
+
 - Every chat gets a name. Claude Code's own name or your `/rename` is used first. For chats Claude Code left untitled, the app asks
   Haiku on that chat's own account for a short name, from a short excerpt. Until then, a chat shows its project folder.
 - A note in a chat's pane when Claude Code hasn't saved its history file yet, as with chats started fresh in newer versions, instead

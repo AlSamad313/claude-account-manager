@@ -81,7 +81,8 @@ struct SessionRowView: View {
             let status = row.status.map { "running, \($0)" } ?? "running"
             return row.mayBeStale ? "\(status), may be stale" : status
         }
-        return row.lastActivity.formatted(.relative(presentation: .named))
+        let time = row.lastActivity.formatted(.relative(presentation: .named))
+        return row.endLabel.map { "\($0.lowercased()) \(time)" } ?? time
     }
 
     var body: some View {
@@ -108,7 +109,8 @@ struct SessionAction: View {
         if row.live {
             Button("Stop", role: .destructive) { model.requestStop(row) }.controlSize(.small)
         } else {
-            Button("Resume") { model.resume(row) }.controlSize(.small).disabled(!model.shellInstalled)
+            Button(row.saved ? "Resume" : "Reopen") { model.resume(row) }.controlSize(.small).disabled(!model.shellInstalled)
+                .help(row.saved ? "" : "No saved history, so this starts a new chat in the same folder.")
         }
     }
 }

@@ -124,6 +124,29 @@ private final class Harness {
 }
 
 @Suite @MainActor struct AppFlowTests {
+    @Test func aCrashedChatIsReopenedOnceOnItsAccount() async throws {
+        let h = try Harness()
+        try h.builtinAccount()
+        let p = try h.store.create(displayName: "Personal", commandName: "personal", color: "#E8772E")
+        let id = "44444444-2222-3333-4444-555555555555"
+        try h.transcript(p, id: id, title: "Fix login", cwd: h.home.path)
+        let dir = h.locator.profilesRoot.appendingPathComponent("run/ledger")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let started = Date().addingTimeInterval(-900).timeIntervalSince1970
+        let o: [String: Any] = ["pid": 999, "profileId": p.id, "sessionId": id, "cwd": h.home.path, "started": started,
+                                "state": "ended", "exitCode": 137, "hangup": 0, "terminated": 0, "ended": started + 300]
+        try JSONSerialization.data(withJSONObject: o).write(to: dir.appendingPathComponent("1-999.json"))
+        h.model.autoRestore = true
+        await h.model.refresh()
+        #expect(h.model.row(sessionId: id)?.outcome == .crashed)
+        await h.model.restoreInterrupted()
+        #expect(h.opener.texts.count == 1)
+        #expect(h.opener.texts.first?.contains("'personal' '--resume' '\(id)'") == true)
+        #expect(h.model.noticeText?.contains("Reopened 1 session") == true)
+        await h.model.restoreInterrupted()
+        #expect(h.opener.texts.count == 1, "reopened once only")
+    }
+
     @Test func copyPreviewThenApplyThenRestore() async throws {
         let h = try Harness()
         try h.builtinAccount()

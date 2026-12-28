@@ -186,6 +186,34 @@ rm -rf $live
 (cd "$weird" && env -i HOME=$home PATH=$stubpath CPM_RECORD_WITHOUT_TTY=1 zsh $r/bin/claude </dev/null >/dev/null 2>&1)
 python3 -I -c 'import json,sys,glob; d=json.load(open(glob.glob(sys.argv[1]+"/*.json")[0])); sys.exit(0 if d["cwd"].endswith("we\"ird\\dir") else 1)' $live 2>/dev/null && ok || fail "a folder with quotes and backslashes stays valid JSON" "$(record)"
 
+# The ledger keeps one file per chat, and says how it ended.
+ledger=$r/run/ledger
+entry() { local f=( $ledger/*.json(N) ); (( $#f )) && cat $f[1]; return 0 }
+rm -rf $ledger $live
+run CPM_RECORD_WITHOUT_TTY=1 STUB_EXIT=3 -- zsh $r/bin/claude
+(( code == 3 )) && ok || fail "the wrapper passes on Claude Code's exit code, got $code" "$output"
+has "the ledger names the chat" "$(entry)" "\"sessionId\":\"${${output#*ARGS=--session-id }%%$'\n'*}\""
+has "and how it ended" "$(entry)" '"state":"ended","exitCode":3,"hangup":0'
+f=( $ledger/*.json(N) )
+[[ -n $f[1] && $(stat -f %Lp $f[1]) == 600 ]] && ok || fail "the ledger entry is private"
+rm -rf $ledger $live
+run CPM_RECORD_WITHOUT_TTY=1 -- zsh $r/bin/claude auth login
+[[ -z $(entry) ]] && ok || fail "a subcommand is not a chat, so it has no ledger entry" "$(entry)"
+rm -rf $ledger $live
+run -- zsh $r/bin/claude
+[[ -z $(entry) ]] && ok || fail "without a terminal there is no ledger entry" "$(entry)"
+rm -rf $ledger $live
+(env -i HOME=$home PATH=$stubpath CPM_RECORD_WITHOUT_TTY=1 STUB_SLEEP=30 zsh $r/bin/claude >/dev/null 2>&1) &
+for i in {1..40}; do [[ -n $(record) ]] && break; sleep 0.1; done
+child=${${$(record)#*\"pid\":}%%,*}
+has "while it runs, the ledger says so" "$(entry)" '"state":"running"'
+wrapper=${${$(entry)#*\"pid\":}%%,*}
+[[ $child != $wrapper ]] && ok || fail "the live record names Claude Code itself, not the wrapper" "$(record)"
+kill -KILL $child 2>/dev/null
+for i in {1..40}; do [[ $(entry) == *ended* ]] && break; sleep 0.1; done
+has "a crash is written down" "$(entry)" '"exitCode":137'
+rm -rf $ledger $live
+
 rm -rf $home
 print -r -- "$passes passed, $fails failed"
 (( fails == 0 ))
