@@ -133,6 +133,12 @@ public struct MainWindowView: View {
                     Button { model.errorText = nil; model.route = .copy } label: { Text("Copy setup…").frame(maxWidth: .infinity) }
                     Button { model.route = .doctor } label: { Text("Doctor").frame(maxWidth: .infinity) }
                     Button { model.route = .guide } label: { Text("Guide").frame(maxWidth: .infinity) }
+                    Toggle("Reopen crashed sessions", isOn: $model.autoRestore).font(.system(size: 12))
+                        .help("Reopens a session that crashed, or that a restart cut off, in its folder and on its account.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Toggle("Open at login", isOn: $model.openAtLogin).font(.system(size: 12))
+                        .help("Needed for sessions to come back after the Mac restarts.")
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }.padding(8)
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
@@ -168,6 +174,9 @@ public struct MainWindowView: View {
                     TableColumn("Status") { r in
                         if r.live {
                             Text(r.status.map { "Running, \($0)" } ?? "Running").fontWeight(.semibold).foregroundStyle(.green)
+                        } else if let label = r.endLabel {
+                            Text("\(label), \(r.lastActivity.formatted(.relative(presentation: .named)))").foregroundStyle(.orange)
+                                .help(r.saved ? "" : "Claude Code saved no history for this chat. Reopening starts a new chat in its folder.")
                         } else {
                             Text(r.lastActivity.formatted(.relative(presentation: .named))).foregroundStyle(.secondary)
                         }
@@ -202,4 +211,13 @@ public struct MainWindowView: View {
 
 extension SessionRow: Identifiable {
     public var id: String { sessionId }
+
+    /// Shown instead of the plain time when the end is worth knowing.
+    var endLabel: String? {
+        switch outcome {
+        case .crashed: return saved ? "Crashed" : "Crashed, not saved"
+        case .interrupted: return saved ? "Cut off" : "Cut off, not saved"
+        default: return saved ? nil : "Not saved"
+        }
+    }
 }

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import ProfileCore
+import ServiceManagement
 import SwiftUI
 
 /// What the model calls. Tests pass fakes for the parts that touch the machine.
@@ -82,6 +83,12 @@ public final class AppModel {
     public private(set) var transcriptMissing = false
     private var historyReader: (sessionId: String, reader: ModelHistory)?
     public var noticeText: String?
+    /// Reopen chats that crashed or were cut off by a restart. On unless turned off.
+    public var autoRestore: Bool = UserDefaults.standard.object(forKey: "autoRestore") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(autoRestore, forKey: "autoRestore") }
+    }
+    private var restoreBusy = false
+    private var powerObserver: NSObjectProtocol?
     public var errorText: String?
     public private(set) var profiles: [Profile] = []
     public private(set) var defaultProfileId = Profile.builtinID
@@ -182,6 +189,7 @@ public final class AppModel {
             if let source = env.shellSource { try env.installer.updateIfInstalled(from: source) }
         }
         await refresh()
+        await restoreInterrupted()
     }
 
     /// Full load: reconcile, profiles, sessions.
@@ -228,10 +236,12 @@ public final class AppModel {
         let current = profiles
         guard case .success(let rows) = await onQueue({ () -> [SessionRow] in
             env.index.live.pruneWrapperRecords()
+            env.index.ledger.prune()
             let rows = env.index.sessions(for: current).rows
             titles.sync(rows: rows, profiles: current)
             return rows
         }) else { return }
+        await restoreInterrupted()
         guard let naming = env.naming, !namingBusy, !current.isEmpty else { return }
         namingBusy = true
         let named = await withCheckedContinuation { c in
@@ -239,6 +249,79 @@ public final class AppModel {
         }
         namingBusy = false
         if named { await tick() }
+    }
+
+    // MARK: Recovery
+
+    /// Reopens chats that crashed or were cut off by a shutdown, each once. A chat reopened twice
+    /// within the hour is left alone, so one that keeps crashing can't flood the screen.
+    public func restoreInterrupted() async {
+        guard autoRestore, shellInstalled, !restoreBusy, !profiles.isEmpty else { return }
+        restoreBusy = true
+        defer { restoreBusy = false }
+        let env = env
+        let current = profiles
+        let liveIds = Set(rows.filter(\.live).map(\.sessionId))
+        guard case .success(let summary) = await onQueue({ () -> (resumed: Int, fresh: Int) in
+            let ledger = env.index.ledger
+            var resumed = 0, fresh = 0
+            for e in ledger.pending(liveSessionIds: liveIds).prefix(5) {
+                guard let owner = current.first(where: { $0.id == e.profileId }) else {
+                    ledger.markHandled(e, note: "skipped: no profile")
+                    continue
+                }
+                if let sid = e.sessionId, ledger.restoreCount(sessionId: sid, within: 3600) >= 2 {
+                    ledger.markHandled(e, note: "skipped: reopened twice this hour")
+                    continue
+                }
+                // Marked first, so a failed launch is never retried in a loop.
+                ledger.markHandled(e, note: e.sessionId.map { "restored " + $0 } ?? "restored")
+                let saved = e.sessionId.map { env.index.transcriptURL(sessionId: $0, profile: owner) != nil } ?? false
+                if (try? env.launcher.restore(profile: owner, folder: e.cwd, sessionId: e.sessionId, saved: saved)) == true {
+                    resumed += 1
+                } else {
+                    fresh += 1
+                }
+            }
+            return (resumed, fresh)
+        }) else { return }
+        guard summary.resumed + summary.fresh > 0 else { return }
+        var parts: [String] = []
+        if summary.resumed > 0 { parts.append("Reopened \(summary.resumed) session\(summary.resumed == 1 ? "" : "s") that crashed or were cut off.") }
+        if summary.fresh > 0 { parts.append("\(summary.fresh) had no saved history, so a new chat was started in \(summary.fresh == 1 ? "its" : "each") folder.") }
+        noticeText = parts.joined(separator: " ")
+        await tick()
+    }
+
+    /// A shutdown or restart closes every Terminal window. Noting the time lets the next launch
+    /// tell those chats apart from windows closed by hand.
+    private func watchPowerOff() {
+        guard powerObserver == nil else { return }
+        let ledger = env.index.ledger
+        powerObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willPowerOffNotification, object: nil, queue: nil) { _ in
+            ledger.notePowerOff()
+        }
+    }
+
+    /// Needed for chats to come back after the Mac restarts.
+    private var loginItemChanges = 0
+    public var openAtLogin: Bool {
+        get { _ = loginItemChanges; return SMAppService.mainApp.status == .enabled }
+        set {
+            defer { loginItemChanges += 1 }
+            do {
+                if newValue { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+            } catch {
+                errorText = "Could not change Open at login: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// Once, on the first launch with this feature, so reopening after a restart works out of the box.
+    public func enableOpenAtLoginOnce() {
+        guard !UserDefaults.standard.bool(forKey: "openAtLoginSet") else { return }
+        UserDefaults.standard.set(true, forKey: "openAtLoginSet")
+        if SMAppService.mainApp.status != .enabled { try? SMAppService.mainApp.register() }
     }
 
     // MARK: Model history
@@ -279,6 +362,7 @@ public final class AppModel {
     /// One watcher for the icon colour and for changes made with cpm, ignoring profile folders.
     public func startWatching() {
         guard watcher == nil else { return }
+        watchPowerOff()
         // Window titles follow chat names even while the panel is closed, so this runs all the time.
         titleTicker = Task { [weak self] in
             while !Task.isCancelled {
@@ -328,6 +412,13 @@ public final class AppModel {
 
     public func resume(_ row: SessionRow, folderOverride: URL? = nil) {
         guard let owner = profile(id: row.profileId) else { return }
+        if !row.saved {
+            // Nothing to resume: Claude Code saved no history for it.
+            let folder = folderOverride?.path ?? row.cwd
+            launch { try $0.launcher.restore(profile: owner, folder: folder, sessionId: nil, saved: false) }
+            noticeText = "Claude Code saved no history for that chat, so a new one was started in its folder."
+            return
+        }
         lastAction = Task {
             let env = env
             let result = await onQueue { try env.launcher.resume(session: row, owner: owner, folderOverride: folderOverride) }

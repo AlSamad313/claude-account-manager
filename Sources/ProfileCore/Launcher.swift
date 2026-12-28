@@ -69,6 +69,21 @@ public struct Launcher {
         try launch(profile: owner, folder: folder, arguments: ["--resume", session.sessionId])
     }
 
+    /// Reopens a chat from the ledger: resumed if Claude Code saved it, otherwise a new chat in
+    /// the same folder. Returns true if it was resumed.
+    @discardableResult
+    public func restore(profile: Profile, folder: String?, sessionId: String?, saved: Bool) throws -> Bool {
+        var dir = folder.map { URL(fileURLWithPath: $0) } ?? locator.home
+        var isDir: ObjCBool = false
+        if !FileManager.default.fileExists(atPath: dir.path, isDirectory: &isDir) || !isDir.boolValue { dir = locator.home }
+        if saved, let id = sessionId, UUID(uuidString: id) != nil {
+            try launch(profile: profile, folder: dir, arguments: ["--resume", id])
+            return true
+        }
+        try launch(profile: profile, folder: dir, arguments: [])
+        return false
+    }
+
     public func login(profile: Profile) throws {
         try launch(profile: profile, folder: locator.home, arguments: ["auth", "login"])
     }

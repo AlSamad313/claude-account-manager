@@ -49,7 +49,7 @@ A profile is therefore one folder, plus a row in a list. Everything else in this
 | Paths and accounts | `ConfigLocator.swift`, `AccountReader.swift` |
 | Signing in | `LoginCoordinator.swift`, `KeychainProbe.swift` |
 | Sessions | `SessionIndex.swift`, `LiveSessionReader.swift`, `TranscriptReader.swift`, `SessionStopper.swift` |
-| Launching | `Launcher.swift` |
+| Launching and recovery | `Launcher.swift`, `SessionLedger.swift` |
 | Running commands | `ProcessRunner.swift`, `ClaudeBinaryLocator.swift`, `ClaudeCLI.swift` |
 | Copy setup | `SetupCopier/` |
 | Removal and install | `ProfileRemover.swift`, `ShellInstaller.swift` |
@@ -109,6 +109,13 @@ These aren't public APIs, and they may change:
   `Write`, `Edit`, `NotebookEdit`, `SendUserFile` and `Artifact` tool calls, with the page link from an `Artifact` publish's result
 - `.claude.json`: account details and `mcpServers`
 - The Keychain naming rule, and the commands `claude auth`, `claude mcp` and `claude plugin`
+
+The wrapper's ledger (`~/.claude-profiles/run/ledger/<started>-<pid>.json`, mode 0600) is our own file. For a chat in a terminal
+the wrapper runs Claude Code as a child instead of `exec`, so it can write the exit code, and whether a hangup (closed window) or
+TERM arrived. The child writes the `run/live` record with its own process ID, so Stop still signals Claude Code. `SessionLedger`
+judges each end: exit 0 is ended, 130 or 143 stopped, a hangup closed, other signals crashed, and an entry still marked running
+whose shell is gone was cut off. A hangup within minutes of the app's recorded power-off time counts as cut off. The app reopens
+crashed and cut-off chats once each (a `.handled` marker), at most twice an hour per chat.
 
 When reading any of these, skip what you can't parse for display, but block on it for safety. `cpm doctor` reports unreadable transcripts. [S0-checklist.md](S0-checklist.md) has the checks to rerun after a Claude Code update.
 

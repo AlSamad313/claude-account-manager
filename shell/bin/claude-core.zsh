@@ -84,23 +84,75 @@ log_launch() {  # $1 = label, $2 = folder. A logging failure never blocks a laun
   { print -r -- "${line//$'\n'/ }" >> "$root/logs/launch.log"; } 2>/dev/null || true
 }
 
-# Lets the app match this terminal to its chat exactly: which process, account, chat, folder and
-# terminal. Only for a chat in a terminal. Written in the app's own folder; a failure never blocks a launch.
-record_live() {  # $1 = chat ID, or empty when Claude Code will choose one
-  [[ ( -t 0 && -t 1 ) || -n ${CPM_RECORD_WITHOUT_TTY-} ]] || return 0
-  local dir=$root/run/live t c mask
-  t=$(tty 2>/dev/null) || t=""
-  [[ $t == /dev/* ]] || t=""
-  c=${PWD//[[:cntrl:]]/}
+json_text() {  # $1 = text. Prints it as the inside of a JSON string.
+  local c=${1//[[:cntrl:]]/}
   c=${c//\\/\\\\}
-  c=${c//\"/\\\"}
-  mask=$(umask)
+  print -rn -- "${c//\"/\\\"}"
+}
+
+# Writes a small private file in the app's own folder. A failure never blocks a launch.
+write_private() {  # $1 = file, $2 = content
+  local mask=$(umask)
   umask 077
-  { mkdir -p "$dir" &&
-    print -r -- "{\"pid\":$$,\"profileId\":\"$p_id\",\"sessionId\":\"$1\",\"cwd\":\"$c\",\"tty\":\"$t\",\"started\":$(date +%s)}" > "$dir/$$.json.tmp" &&
-    mv -f "$dir/$$.json.tmp" "$dir/$$.json"; } 2>/dev/null || true
+  { mkdir -p "${1:h}" && print -r -- "$2" > "$1.tmp" && mv -f "$1.tmp" "$1"; } 2>/dev/null || true
   umask $mask
   return 0
+}
+
+is_tracked() { [[ ( -t 0 && -t 1 ) || -n ${CPM_RECORD_WITHOUT_TTY-} ]] }
+
+this_tty() {
+  local t
+  t=$(tty 2>/dev/null) || t=""
+  [[ $t == /dev/* ]] && print -r -- "$t"
+  return 0
+}
+
+# Lets the app match this terminal to its chat exactly: which process, account, chat, folder and
+# terminal. Only for a chat in a terminal.
+record_live() {  # $1 = chat ID, or empty when Claude Code will choose one. $2 = the process, if not this one.
+  is_tracked || return 0
+  local pid=${2:-$$}
+  write_private "$root/run/live/$pid.json" \
+    "{\"pid\":$pid,\"profileId\":\"$p_id\",\"sessionId\":\"$1\",\"cwd\":\"$(json_text "$PWD")\",\"tty\":\"$(this_tty)\",\"started\":$(date +%s)}"
+}
+
+# The ledger: one hidden file per chat started in a terminal, kept after it ends. It says how the
+# chat ended, so the app can reopen one that crashed or was cut off by a restart.
+ledger_file="" ledger_head=""
+ledger_start() {  # $1 = chat ID or empty
+  ledger_file="$root/run/ledger/$(date +%s)-$$.json"
+  ledger_head="\"pid\":$$,\"profileId\":\"$p_id\",\"sessionId\":\"$1\",\"cwd\":\"$(json_text "$PWD")\",\"tty\":\"$(this_tty)\",\"started\":$(date +%s)"
+  write_private "$ledger_file" "{$ledger_head,\"state\":\"running\"}"
+}
+ledger_end() {  # $1 = exit code
+  write_private "$ledger_file" "{$ledger_head,\"state\":\"ended\",\"exitCode\":$1,\"hangup\":${got_hup:-0},\"terminated\":${got_term:-0},\"ended\":$(date +%s)}"
+}
+
+# Subcommands are not chats, so they are not kept in the ledger.
+is_subcommand() {
+  case ${1-} in
+    auth|login|logout|mcp|config|update|upgrade|doctor|install|setup-token|plugin|plugins|migrate-installer|help|-v|--version|-h|--help|-p|--print) return 0 ;;
+  esac
+  return 1
+}
+
+# Runs Claude Code as a child instead of replacing this shell, so its end is written down. The
+# child records itself as the live process, so stopping it from the app signals Claude Code itself.
+run_tracked() {  # $1 = chat ID or empty, then the arguments
+  local sid=$1 real code
+  shift
+  real=$(real_binary) || { print -ru2 -- "claude-profiles: cannot find the real claude binary on PATH."; exit 1 }
+  zmodload zsh/system 2>/dev/null || { record_live "$sid"; exec "$real" "$@" }
+  ledger_start "$sid"
+  got_hup=0 got_term=0
+  trap 'got_hup=1' HUP
+  trap 'got_term=1' TERM
+  trap 'true' INT
+  ( trap - HUP TERM INT; record_live "$sid" $sysparams[pid]; exec "$real" "$@" )
+  code=$?
+  ledger_end $code
+  exit $code
 }
 
 run_real() {
@@ -129,8 +181,11 @@ launch() {
   # arguments are passed on untouched, because an added option could break a subcommand.
   local new=""
   (( $# == 0 )) && new=$(uuidgen 2>/dev/null | tr 'A-Z' 'a-z')
+  [[ -n $new ]] && set -- --session-id "$new"
+  if is_tracked && ! is_subcommand "${1-}"; then
+    run_tracked "${new:-$sid}" "$@"
+  fi
   record_live "${new:-$sid}"
-  [[ -n $new ]] && run_real --session-id "$new"
   run_real "$@"
 }
 

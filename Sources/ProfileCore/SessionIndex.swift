@@ -22,6 +22,10 @@ public struct SessionRow: Equatable, Sendable {
     public var hasName: Bool = false
     /// The name comes from Claude Code or from /rename, rather than from this app.
     public var hasOwnName: Bool = false
+    /// False when Claude Code saved no transcript, so it can't be resumed; a new chat opens in its folder.
+    public var saved: Bool = true
+    /// How it ended, from the ledger, when it was started in a terminal.
+    public var outcome: LedgerOutcome? = nil
 }
 
 public struct SessionIndexResult: Equatable, Sendable {
@@ -37,6 +41,7 @@ public final class SessionIndex {
 
     public let locator: ConfigLocator
     public let live: LiveSessionReader
+    public let ledger: SessionLedger
     /// Names this app gave to chats Claude Code left untitled. Read on each listing.
     public var generatedNames: () -> [String: String]
     private var cache: [String: (size: Int, modified: Date, summary: TranscriptSummary?)] = [:]
@@ -44,6 +49,7 @@ public final class SessionIndex {
     public init(locator: ConfigLocator, processes: ProcessInfoProviding = ProcessInfoProvider()) {
         self.locator = locator
         self.live = LiveSessionReader(locator: locator, processes: processes)
+        self.ledger = SessionLedger(locator: locator, processes: processes)
         let names = SessionNameStore(locator: locator)
         self.generatedNames = { names.names() }
     }
@@ -51,6 +57,8 @@ public final class SessionIndex {
     public func sessions(for profiles: [Profile]) -> SessionIndexResult {
         var rows: [SessionRow] = []
         var failures = 0
+        // Newest first, so the first entry for a chat is how it last ended.
+        let entries = ledger.entries()
         for p in profiles {
             let (summaries, failed) = transcripts(of: p)
             let generated = generatedNames()
@@ -66,7 +74,22 @@ public final class SessionIndex {
                 rows.append(row(p, id: id, summary: t, record: rec, generated: generated[id]))
             }
             for (id, t) in byId { rows.append(row(p, id: id, summary: t, record: nil, generated: generated[id])) }
+            // A chat Claude Code never saved would otherwise vanish when it ends.
+            let listed = Set(rows.map(\.sessionId))
+            var seen = Set<String>()
+            for e in entries where e.profileId == p.id && e.outcome != .running {
+                guard let id = e.sessionId, !listed.contains(id), seen.insert(id).inserted else { continue }
+                var r = row(p, id: id, summary: nil, record: nil, generated: generated[id])
+                r.cwd = e.cwd
+                if !r.hasName, let cwd = e.cwd, cwd != locator.home.path, cwd != "/" { r.title = (cwd as NSString).lastPathComponent }
+                r.lastActivity = e.ended ?? e.started
+                r.saved = false
+                rows.append(r)
+            }
         }
+        var outcomes: [String: LedgerOutcome] = [:]
+        for e in entries.reversed() { if let id = e.sessionId { outcomes[id] = e.outcome } }
+        for i in rows.indices where !rows[i].live { rows[i].outcome = outcomes[rows[i].sessionId] }
         let shown = rows.filter { row in
             guard let e = row.entrypoint else { return true }
             return !Self.hiddenEntrypoints.contains(e)

@@ -367,3 +367,21 @@ private struct ZombieAware: ProcessInfoProviding {
     func startTime(pid: Int32) -> Date? { ProcessInfoProvider().startTime(pid: pid) }
     func signal(pid: Int32, _ sig: Int32) -> Bool { ProcessInfoProvider().signal(pid: pid, sig) }
 }
+
+@Suite struct RestoreLaunchTests {
+    private let id = "11111111-2222-3333-4444-555555555555"
+
+    @Test func aSavedChatIsResumedAndAnUnsavedOneStartsFreshInItsFolder() throws {
+        let s = try Sandbox(); defer { s.cleanup() }
+        let o = FakeOpener()
+        var l = Launcher(store: s.store, opener: o)
+        l.isShellInstalled = { true }
+        let p = try s.store.defaultProfile()
+        #expect(try l.restore(profile: p, folder: s.home.path, sessionId: id, saved: true))
+        #expect(o.texts.last?.contains("'--resume' '\(id)'") == true)
+        #expect(try !l.restore(profile: p, folder: s.home.path, sessionId: id, saved: false))
+        #expect(o.texts.last?.contains("--resume") == false)
+        _ = try l.restore(profile: p, folder: "/no/such/folder", sessionId: nil, saved: false)
+        #expect(o.texts.last?.contains("dir='\(s.home.path)'") == true, "a missing folder falls back to home")
+    }
+}

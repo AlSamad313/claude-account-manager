@@ -21,7 +21,8 @@ struct GuideTopic: Identifiable {
                    steps: ["Press New Terminal on a profile.", "Choose a folder, then press Open Terminal."],
                    tip: "The window's title shows the profile and the chat's name, or its folder until it has one."),
         GuideTopic(icon: "arrow.clockwise", title: "Resume a session", summary: "Continue on the right account, in the same folder.",
-                   steps: ["Find it under Recent Sessions, or use the filter.", "Press Resume."]),
+                   steps: ["Find it under Recent Sessions, or use the filter.", "Press Resume."],
+                   tip: "A session that crashes, or that a restart cuts off, reopens by itself."),
         GuideTopic(icon: "cpu", title: "See what a session did", summary: "Its summary, models, switches and cost.",
                    steps: ["Press Open window…", "Click a session."],
                    tip: "Hover over a title for a quick summary."),
@@ -43,7 +44,7 @@ struct GuideTopic: Identifiable {
                               ("cpm new <name>", "start a session"), ("cpm resume <id>", "resume a session"), ("cpm stop <id>", "stop a session"),
                               ("cpm default <name>", "change the default"), ("cpm doctor", "check the setup")]),
         GuideTopic(icon: "info.circle", title: "Good to know", summary: "What this app doesn't do.",
-                   tip: "The desktop app and Cowork stay on their own login. This app doesn't start by itself after a restart."),
+                   tip: "The desktop app and Cowork stay on their own login. \"Transcript saving is off\" comes from Claude Code: that chat's history isn't saved, so it can't be resumed."),
     ]
 }
 
